@@ -1,0 +1,41 @@
+#!/bin/bash
+TEMP_MINUTES=60
+LOG="/var/log/temp-admin.log"
+
+USERNAME=$(stat -f%Su /dev/console)
+USER_UID=$(id -u "$USERNAME" 2>/dev/null)
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG"; }
+
+if [ -z "$USERNAME" ] || [ "$USERNAME" = "root" ] || [ "$USERNAME" = "loginwindow" ]; then
+    log "No console user; aborting."
+    exit 0
+fi
+
+if dseditgroup -o checkmember -m "$USERNAME" admin | grep -q "^yes"; then
+    log "$USERNAME is already admin; no action."
+    launchctl asuser "$USER_UID" osascript -e \
+        'display dialog "You already have admin privileges." buttons {"OK"} with icon caution' &
+    exit 0
+fi
+
+# Elevate
+/usr/sbin/dseditgroup -o edit -a "$USERNAME" -t user admin
+log "Granted admin to $USERNAME for $TEMP_MINUTES minutes."
+
+# Record who to demote and when
+EXPIRY=$(( $(date +%s) + TEMP_MINUTES * 60 ))
+mkdir -p /var/db/tempadmin
+echo "$USERNAME" > /var/db/tempadmin/user
+echo "$EXPIRY"   > /var/db/tempadmin/expiry
+chmod 600 /var/db/tempadmin/*
+
+# Load the demotion daemon (it sleeps until expiry, then demotes)
+launchctl bootstrap system /Library/LaunchDaemons/com.company.tempadmin.demote.plist 2>/dev/null \
+    || launchctl load /Library/LaunchDaemons/com.company.tempadmin.demote.plist
+
+# Notify user in their session
+launchctl asuser "$USER_UID" osascript -e \
+    "display dialog \"Temporary admin privileges granted for $TEMP_MINUTES minutes.\nPlease perform your administrative tasks.\" buttons {\"OK\"} with icon note" &
+
+exit 0
